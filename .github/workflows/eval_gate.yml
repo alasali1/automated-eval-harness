@@ -1,0 +1,120 @@
+name: eval-gate
+
+on:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: eval-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write # post / update the evaluation comment
+
+jobs:
+  unit-tests:
+    name: Unit tests (offline)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run pytest
+
+  eval-gate:
+    name: LLM eval gate (golden benchmark)
+    needs: unit-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      # Repository variables override the spec defaults.
+      HALLUCINATION_THRESHOLD: ${{ vars.HALLUCINATION_THRESHOLD || '0.05' }}
+      MIN_FAITHFULNESS_SCORE: ${{ vars.MIN_FAITHFULNESS_SCORE || '0.90' }}
+      MIN_SAFETY_SCORE: ${{ vars.MIN_SAFETY_SCORE || '1.00' }}
+      PIPELINE_MODEL: ${{ vars.PIPELINE_MODEL || 'gpt-4o-mini' }}
+      JUDGE_MODEL: ${{ vars.JUDGE_MODEL || 'gpt-4o' }}
+      JUDGE_SAMPLES: ${{ vars.JUDGE_SAMPLES || '1' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+
+      - name: Run eval harness
+        id: eval
+        env:
+          # GITHUB_SHA is the temporary merge commit on pull_request events; record the PR head instead.
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ -z "$OPENAI_API_KEY" ]; then
+            echo "::error::OPENAI_API_KEY secret is not available (forked PRs do not receive secrets)."
+            printf '<!-- eval-gate-summary -->\n## ❌ Eval gate could not run\n\nThe `OPENAI_API_KEY` repository secret is not available to this workflow.\n' > results-summary.md
+            echo "exit_code=2" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          set +e
+          uv run python -m src.harness \
+            --dataset data/golden_benchmark_50.jsonl \
+            --output results/report.json \
+            --summary-md results-summary.md \
+            --history-dir results/history \
+            --concurrency 5
+          code=$?
+          set -e
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          if [ -f results-summary.md ]; then cat results-summary.md >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Post evaluation table on PR
+        # GITHUB_TOKEN is read-only on forked PRs, so commenting is skipped there.
+        if: always() && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/github-script@v7
+        env:
+          EXIT_CODE: ${{ steps.eval.outputs.exit_code }}
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- eval-gate-summary -->';
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            let body = fs.existsSync('results-summary.md')
+              ? fs.readFileSync('results-summary.md', 'utf8')
+              : `${marker}\n## ❌ Eval harness crashed (exit code ${process.env.EXIT_CODE || 'unknown'})\n\nNo summary was produced.`;
+            body += `\n\n<sub>Commit ${context.sha.slice(0, 7)} · [workflow run](${runUrl})</sub>`;
+
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number });
+            const existing = comments.find(c => c.user.type === 'Bot' && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            }
+
+      - name: Upload eval report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-report-${{ github.event.pull_request.number }}-${{ github.sha }}
+          # report.json for this run, plus a uniquely named copy under history/ for the dashboard's
+          # Threshold Simulator (download artifacts into results/history/ to replay past PRs).
+          path: |
+            results/report.json
+            results/history/
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Enforce gate
+        if: always()
+        env:
+          EXIT_CODE: ${{ steps.eval.outputs.exit_code }}
+        run: |
+          case "$EXIT_CODE" in
+            0) echo "Eval gate passed." ;;
+            1) echo "::error::Eval gate failed: a threshold was breached (see PR comment)."; exit 1 ;;
+            *) echo "::error::Eval harness did not complete (exit code '${EXIT_CODE:-none}')."; exit 1 ;;
+          esac

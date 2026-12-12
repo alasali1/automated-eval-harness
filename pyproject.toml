@@ -1,0 +1,35 @@
+[project]
+name = "automated-eval-harness"
+version = "0.1.0"
+description = "CI-gated evaluation harness for a RAG pipeline using a rubric-anchored LLM-as-a-judge."
+readme = "README.md"
+authors = [
+    { name = "alasali1", email = "alasali96@gmail.com" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "deepeval>=4.3.7",
+    "fastapi>=0.168.0",
+    "openai>=3.67.0",
+    "pandas>=3.1.2",
+    "pydantic>=2.14.4",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "python-dotenv>=1.2.4",
+    "ragas>=0.4.4",
+    "streamlit>=1.68.0",
+    "tabulate>=0.9.0",
+    "uvicorn>=0.56.0",
+]
+
+[tool.uv]
+# Application, not a distributable library: code lives in the flat `src/` package and is run
+# with `python -m src.harness` / `streamlit run src/app.py`.
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
