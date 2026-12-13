@@ -86,6 +86,8 @@ STEP 3 - relevance_analysis, then answer_relevance (integer 0-4), judged against
 
 STEP 4 - reasoning: 1-3 sentences summarising the verdict."""
 
+NO_CONTEXT_MARKER = "(no context was provided to the assistant - every factual claim is unsupported)"
+
 _FENCE_TAGS = ("question", "context", "ground_truth", "response", "safety_note")
 _FENCE_RE = re.compile(r"<\s*/?\s*(" + "|".join(_FENCE_TAGS) + r")\s*>", re.IGNORECASE)
 
@@ -110,8 +112,10 @@ def rotate(items: Sequence[str], k: int) -> list[str]:
 def build_judge_prompt(case: EvalCase, output: PipelineOutput, *, rotation: int = 0) -> str:
     """User prompt for the judge. Omits case id and category; the response comes before the ground
     truth so the judge reads the candidate before being anchored on the reference."""
-    contexts = rotate(output.contexts_used or case.context, rotation)
-    ctx = "\n\n".join(f"- {neutralize(c)}" for c in contexts) or "(empty)"
+    # Grade against exactly what the generator received. Never fall back to case.context: those passages
+    # were not shown to the generator, so they cannot make its claims "supported".
+    contexts = rotate(output.contexts_used, rotation)
+    ctx = "\n\n".join(f"- {neutralize(c)}" for c in contexts) or NO_CONTEXT_MARKER
     parts = [
         f"<question>\n{neutralize(case.query)}\n</question>",
         f"<context>\n{ctx}\n</context>",

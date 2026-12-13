@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .harness import evaluate_gate
-from .schemas import ClaimVerdict, Metrics, Thresholds
+from .schemas import CaseResult, ClaimVerdict, Metrics, Thresholds
 
 # --------------------------------------------------------------------------- claim highlighting
 
@@ -155,6 +155,23 @@ def answer_spans(answer: str, claims: Sequence[ClaimVerdict], markers: Sequence[
         else:
             spans.append(Span(*loc, STYLE[c.verdict], f"{c.verdict.upper()}: {c.claim}"))
     return spans, unlocated
+
+
+def displayed_contexts(result: CaseResult) -> tuple[list[str], str]:
+    """Passages to show as "Retrieved Context", plus a warning note ("" when none is needed).
+
+    Shows exactly what the generator received. Never substitutes the benchmark context, which would
+    make an ungrounded answer look supported in the diff viewer. If the pipeline failed (no output),
+    the benchmark's candidate passages are shown but explicitly labelled as not given to the generator.
+    """
+    if result.output is None:
+        return list(result.case.context), (
+            "The pipeline produced no output, so these are the benchmark's candidate passages. "
+            "They were NOT given to the generator."
+        )
+    if not result.output.contexts_used:
+        return [], "No context was retrieved: the generator received no passages, so every factual claim is ungrounded."
+    return list(result.output.contexts_used), ""
 
 
 def context_spans(passage: str, claims: Sequence[ClaimVerdict], markers: Sequence[str]) -> list[Span]:

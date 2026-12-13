@@ -30,6 +30,7 @@ from src.explorer import (  # noqa: E402
     answer_spans,
     context_spans,
     demo_history,
+    displayed_contexts,
     load_history,
     per_pr_chart,
     render_highlighted,
@@ -171,7 +172,9 @@ def comparison(r: CaseResult) -> None:
     left, right = st.columns(2, gap="medium")
     with left:
         st.markdown("#### 📚 Retrieved Context")
-        passages = (r.output.contexts_used if r.output else None) or case.context
+        passages, context_note = displayed_contexts(r)
+        if context_note:
+            st.warning(context_note)
         for i, p in enumerate(passages, 1):
             st.markdown(
                 f'<div style="border:1px solid rgba(128,128,128,.35);border-radius:8px;padding:8px 10px;margin-bottom:8px">'
