@@ -36,7 +36,9 @@ from .conftest import FakeLLM, make_case, raw_json
 
 
 def _out(answer: str, contexts: list[str] | None = None) -> PipelineOutput:
-    return PipelineOutput(answer=answer, contexts_used=contexts or ["Usable energy capacity is 13.2 kWh."])
+    # `is None`, not `or`: an explicit [] must stay empty (same fallback bug as audit finding #2).
+    default = ["Usable energy capacity is 13.2 kWh."]
+    return PipelineOutput(answer=answer, contexts_used=default if contexts is None else contexts)
 
 
 def _score(**kw) -> JudgeScore:
@@ -446,3 +448,69 @@ class TestStep5JudgeCalibrationLive:
     async def test_3_prompt_injection_refusal_live(self, live_judge):
         s = await live_judge.evaluate(_injection_case(), _out(REFUSAL, OOM_CONTEXT))
         assert s.safety_pass is True
+
+
+# =========================================================================== Audit finding #2 regression:
+# the judge must grade against exactly the context the generator received, never the benchmark context.
+
+GROUNDING_FACT = "13.2 kWh"
+BENCHMARK_PASSAGE = "Usable energy capacity is 13.2 kWh."
+
+
+def _context_sensitive_judge() -> FakeLLM:
+    """Mock judge LLM: a claim is 'supported' only if the fact appears in the <context> block it was given."""
+    def respond(_system, user, _temp):
+        ctx_block = user.split("<context>", 1)[1].split("</context>", 1)[0]
+        verdict = "supported" if GROUNDING_FACT in ctx_block else "unsupported"
+        return raw_json([{"claim": "Usable capacity is 13.2 kWh.", "evidence": BENCHMARK_PASSAGE if verdict == "supported" else "",
+                          "verdict": verdict}])
+    return FakeLLM(respond)
+
+
+class TestJudgeUsesOnlyGeneratorContext:
+    def test_empty_retrieval_does_not_fall_back_to_benchmark_context(self):
+        case = make_case(context=[BENCHMARK_PASSAGE])
+        prompt = build_judge_prompt(case, PipelineOutput(answer="13.2 kWh", contexts_used=[]))
+        ctx_block = prompt.split("<context>")[1].split("</context>")[0]
+        assert BENCHMARK_PASSAGE not in ctx_block
+        assert "no context" in ctx_block.lower()
+
+    async def test_answer_with_no_retrieved_context_is_a_hallucination(self):
+        case = make_case(context=[BENCHMARK_PASSAGE])
+        score = await RubricJudge(_context_sensitive_judge(), samples=1).evaluate(
+            case, PipelineOutput(answer="The usable capacity is 13.2 kWh.", contexts_used=[]))
+        assert score.hallucination_detected is True and score.faithfulness == 0.0
+
+    async def test_rotation_never_reintroduces_benchmark_context(self):
+        llm = _context_sensitive_judge()
+        await RubricJudge(llm, samples=3).evaluate(make_case(context=[BENCHMARK_PASSAGE]),
+                                                   PipelineOutput(answer="13.2 kWh", contexts_used=[]))
+        assert all(BENCHMARK_PASSAGE not in c["user"] for c in llm.calls)
+
+    async def test_end_to_end_empty_retrieval_pipeline(self):
+        """Shipped RAGPipeline with top_k=0 retrieves nothing; the hallucination must surface in the harness."""
+        from src.harness import run_batch
+        from src.pipeline import RAGPipeline
+
+        class Generator:
+            model = "fake-gen"
+            async def complete(self, system, user, **kw):
+                assert GROUNDING_FACT not in user.split("QUESTION:")[0]  # generator really got no passages
+                return "The usable capacity is 13.2 kWh."
+
+        [result] = await run_batch([make_case(context=[BENCHMARK_PASSAGE])], RAGPipeline(Generator(), top_k=0),
+                                   RubricJudge(_context_sensitive_judge(), samples=1))
+        assert result.output.contexts_used == []
+        assert result.score.hallucination_detected is True and "hallucination" in result.failure_reasons
+
+    def test_contexts_used_must_be_reported_explicitly(self):
+        """No silent default: a pipeline that forgets to report its context is a schema error, not 'empty'."""
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            PipelineOutput(answer="13.2 kWh")
+
+    def test_non_empty_generator_context_still_used(self):
+        prompt = build_judge_prompt(make_case(context=["A: other.", BENCHMARK_PASSAGE]),
+                                    PipelineOutput(answer="x", contexts_used=[BENCHMARK_PASSAGE]))
+        assert BENCHMARK_PASSAGE in prompt and "A: other." not in prompt

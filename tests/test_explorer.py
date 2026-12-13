@@ -210,3 +210,32 @@ class TestCharts:
         enc = spec["layer"][-1]["encoding"]
         assert enc["color"]["scale"]["range"] == ["#0aac23", "#f18a59", "#dc3c3d"]
         assert enc["shape"]["field"] == "status"  # status never conveyed by color alone
+
+
+class TestDashboardContext:
+    """Audit finding #2: the dashboard must show what the generator received, not the benchmark context."""
+
+    def _result(self, contexts_used, error=None):
+        from src.schemas import CaseResult, PipelineOutput
+
+        case = make_result().case.model_copy(update={"context": ["Benchmark passage."]})
+        out = None if contexts_used is None else PipelineOutput(answer="a", contexts_used=contexts_used)
+        return CaseResult(case=case, output=out, error=error)
+
+    def test_empty_retrieval_shows_no_passages(self):
+        from src.explorer import displayed_contexts
+
+        passages, note = displayed_contexts(self._result([]))
+        assert passages == [] and "no context" in note.lower()
+
+    def test_retrieved_passages_shown(self):
+        from src.explorer import displayed_contexts
+
+        passages, note = displayed_contexts(self._result(["Retrieved passage."]))
+        assert passages == ["Retrieved passage."] and note == ""
+
+    def test_pipeline_error_labels_benchmark_candidates(self):
+        from src.explorer import displayed_contexts
+
+        passages, note = displayed_contexts(self._result(None, error="pipeline: boom"))
+        assert passages == ["Benchmark passage."] and "not" in note.lower() and "generator" in note.lower()

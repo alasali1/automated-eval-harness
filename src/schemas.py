@@ -32,7 +32,9 @@ class EvalCase(BaseModel):
 
 class PipelineOutput(BaseModel):
     answer: str
-    contexts_used: list[str] = Field(default_factory=list)
+    # Required (no default): the exact passages the generator received. The judge grades against these
+    # and nothing else, so "not reported" must be an error rather than silently becoming "empty".
+    contexts_used: list[str] = Field(description="Passages actually given to the generator; [] if none.")
     model: str | None = None
     latency_ms: float | None = None
 
