@@ -1,0 +1,28 @@
+# docker compose up --build                     -> dashboard on http://localhost:8501 (DASHBOARD_PORT to change)
+# docker compose run --rm harness               -> run the 50-case benchmark + gate (needs .env)
+# docker compose run --rm harness pytest        -> offline test suite
+#
+# Both services share ./results, so a harness run shows up in the dashboard (latest report + PR history).
+
+x-app: &app
+  build: .
+  image: automated-eval-harness:latest
+  env_file:
+    - path: .env          # OPENAI_API_KEY, thresholds, model overrides
+      required: false     # the dashboard and offline tests work without it
+  volumes:
+    - ./results:/app/results
+
+services:
+  dashboard:
+    <<: *app
+    ports:
+      - "${DASHBOARD_PORT:-8501}:8501"   # host port; override with DASHBOARD_PORT=8502 if 8501 is taken
+    restart: unless-stopped
+
+  harness:
+    <<: *app
+    profiles: ["eval"]    # not started by `docker compose up`; use `docker compose run --rm harness`
+    command: ["python", "-m", "src.harness"]
+    healthcheck:
+      disable: true

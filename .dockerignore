@@ -1,0 +1,28 @@
+# Secrets: never send to the build context
+.env
+.env.*
+!.env.example
+
+# Local environments, caches, build artefacts
+.venv/
+**/__pycache__/
+*.py[oc]
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+*.egg-info
+
+# Eval outputs (mounted as a volume at runtime instead)
+results/
+
+# VCS, CI, editor, misc
+.git/
+.github/
+.claude/
+.vscode/
+.idea/
+*.zip
+Dockerfile
+docker-compose.yml
+.dockerignore

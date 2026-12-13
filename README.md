@@ -44,6 +44,24 @@ uv run python -m src.harness --gate-only results/latest_report.json     # re-gat
 
 Exit codes: `0` means the gate passed, `1` means a threshold was breached or a case errored, `2` means a usage or dataset error.
 
+## Docker
+
+One image runs the dashboard (the default), the eval harness, and the test suite.
+
+```bash
+docker compose up --build -d                  # dashboard → http://localhost:8501
+DASHBOARD_PORT=8502 docker compose up -d      # use another host port if 8501 is taken
+docker compose run --rm harness               # 50-case benchmark + gate (reads OPENAI_API_KEY from .env)
+docker compose run --rm harness pytest        # offline test suite
+docker compose run --rm harness python -m src.harness --gate-only results/latest_report.json
+docker compose down
+```
+
+- **Shared results:** both services mount `./results` at `/app/results`. A harness run in the container writes to `latest_report.json` and `history/`, and the dashboard picks them up.
+- **Secrets:** `.env` is excluded from the build context by `.dockerignore`. Compose injects it at runtime as `env_file`, and it's optional, so the dashboard and tests work without a key.
+- **Runtime:** the container runs as a non-root user (`app`, uid 1000). It has a health check on Streamlit's `/_stcore/health` endpoint, and dependencies are installed with `uv sync --locked` from `uv.lock`.
+- **Without Compose:** `docker build -t eval-harness .` builds the image. Then run `docker run --rm -p 8501:8501 -v "$PWD/results:/app/results" --env-file .env eval-harness`.
+
 ## Benchmark schema
 
 `EvalCase`: `id`, `query`, `context: list[str]`, `ground_truth`, and `category`, which is one of
